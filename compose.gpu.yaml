@@ -8,8 +8,8 @@ services:
     restart: unless-stopped
     environment:
       TZ: Europe/Berlin
-      PARSEC_GATEWAY_BASE_URL: ${PARSEC_GATEWAY_BASE_URL:?Set PARSEC_GATEWAY_BASE_URL}
-      PARSEC_WORKER_ID: ${PARSEC_WORKER_ID:-gpu-${HOSTNAME}}
+      PARSEC_GATEWAY_BASE_URL: https://vmd147195.contaboserver.net
+      PARSEC_WORKER_ID: gpu-windows-local
       PARSEC_WORKER_TYPE: gpu
       PARSEC_WORKER_HEALTH_PORT: "8081"
       PARSEC_GPU_PREFETCH_BATCH_SIZE: ${PARSEC_GPU_PREFETCH_BATCH_SIZE:-20}
