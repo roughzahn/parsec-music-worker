@@ -55,14 +55,9 @@ Expected model file:
 
 ## Configuration
 
-Copy `.env.example` to `.env` and configure:
+Copy `.env.example` to `.env`. The file contains only `PARSEC_WORKER_TOKEN`, which must be a disposable local-development token configured on the local Gateway. Never put production credentials in a developer's `.env` file.
 
-| Variable | Meaning |
-|---|---|
-| `PARSEC_GATEWAY_BASE_URL` | Gateway base URL reachable from inside the container |
-| `PARSEC_WORKER_TOKEN` | Same private bearer token configured on the Gateway |
-| `PARSEC_WORKER_ID` | Stable, unique identity for this worker instance |
-| `PARSEC_MODEL_PATH` | Host directory containing the CLAP checkpoint |
+Non-secret defaults (Gateway URL, worker identity, model path, batch size, cooldown and image tag) live in the checked-in Compose files. Override them only when a local setup genuinely differs.
 
 Additional runtime settings:
 
@@ -75,11 +70,11 @@ Additional runtime settings:
 - `PARSEC_CLAP_MODEL_PATH`: model path inside the container.
 - `PARSEC_CLAP_MODEL_ID`: embedding model identifier.
 
-Every worker instance must have its own `PARSEC_WORKER_ID`. The same token can be shared by the Audio Node and workers; a dedicated worker token can be introduced later if the Gateway supports separate credentials.
+Every worker instance must have its own `PARSEC_WORKER_ID`. In production, the Gateway deployment passes its `PARSEC_AUDIO_TRANSPORT_TOKEN` to the CPU worker as `PARSEC_WORKER_TOKEN`; no separate worker secret or GitHub Environment is required in this repository. The GPU worker deliberately has no static token and continues to use Gateway pairing and manual approval.
 
 ## Run on Windows
 
-Use the existing checkpoint cache without copying the 1.8 GB model into this repository. In `.env`, set `PARSEC_MODEL_PATH=C:/parsec/models` and set the Gateway URL to an address reachable from Docker Desktop (normally `http://host.docker.internal:8766` for a Gateway published on the Windows host).
+Use the existing checkpoint cache without copying the 1.8 GB model into this repository. The Compose files provide the normal Windows model path and Gateway URLs. For CPU development, set only the local test token in `.env`; the default Gateway URL is `http://host.docker.internal:8766`. The GPU profile uses the HTTPS production Gateway endpoint and does not use a static token.
 
 GPU:
 
@@ -163,7 +158,7 @@ Pushing a semantic version tag such as v0.1.0 runs the release workflow. It buil
 
 The workflow also updates the moving latest-cpu and latest-gpu tags and creates a matching GitHub Release. The CPU and GPU images are released together from the same source revision. No model checkpoint is included in either image.
 
-Set PARSEC_WORKER_VERSION in .env to the numeric release version (for example 0.1.0) to pin both Compose profiles. Use latest only when intentionally tracking the newest release. A release is created by pushing the version tag after the PR has been merged; merging the PR itself does not publish an image.
+The development Compose profiles default to the moving `latest-cpu` and `latest-gpu` tags. To pin a specific release, set `PARSEC_WORKER_VERSION` in the shell or override the image tag in the Compose file; it does not belong in `.env`. A release is created by pushing the version tag after the PR has been merged; merging the PR itself does not publish an image.
 
 ## Development and tests
 
@@ -193,9 +188,8 @@ scripts/windows/gpu-worker/
 
 On the Windows host, check out this repository and double-click `update-gpu-worker.cmd` in that directory. The updater pulls `ghcr.io/roughzahn/parsec-music-worker:stable-gpu` first and only recreates the production container after the pull succeeds. It then reports the container state, worker health, software version and recent logs. It does not publish host ports and does not change the worker's registration or manual approval behavior.
 
-The production configuration and persistent data deliberately remain outside the repository:
+The non-secret production Gateway URL and worker identity are versioned in the updater's Compose file. No external production `.env` file or static GPU token is required. The persistent data remains on the host:
 
-- `C:\parsec\gpu-worker-prod.env` — local worker settings; never commit this file.
 - `C:\parsec\models\630k-audioset-best.pt` — model checkpoint, mounted read-only.
 - `C:\parsec\models\huggingface` — persistent Hugging Face cache.
 

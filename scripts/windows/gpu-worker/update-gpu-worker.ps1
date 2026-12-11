@@ -4,7 +4,6 @@ $ErrorActionPreference = 'Stop'
 $ComposeFile = Join-Path $PSScriptRoot 'compose.yaml'
 $ServiceName = 'parsec-music-worker-gpu'
 $ContainerName = 'parsec-music-worker-gpu'
-$EnvFile = 'C:\parsec\gpu-worker-prod.env'
 $ModelFile = 'C:\parsec\models\630k-audioset-best.pt'
 $CacheDir = 'C:\parsec\models\huggingface'
 $Image = 'ghcr.io/roughzahn/parsec-music-worker:stable-gpu'
@@ -19,7 +18,7 @@ try {
     Write-Host "Image: $Image"
     Write-Host 'Pairing and approval remain manual, as before.'
 
-    foreach ($path in @($ComposeFile, $EnvFile, $ModelFile, $CacheDir)) {
+    foreach ($path in @($ComposeFile, $ModelFile, $CacheDir)) {
         if (-not (Test-Path -LiteralPath $path)) {
             throw "Required path is missing: $path"
         }

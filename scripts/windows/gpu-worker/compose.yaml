@@ -3,10 +3,10 @@ services:
     image: ghcr.io/roughzahn/parsec-music-worker:stable-gpu
     container_name: parsec-music-worker-gpu
     restart: unless-stopped
-    env_file:
-      - C:/parsec/gpu-worker-prod.env
     environment:
       TZ: Europe/Berlin
+      PARSEC_GATEWAY_BASE_URL: https://vmd147195.contaboserver.net
+      PARSEC_WORKER_ID: gpu-windows-local
       PARSEC_WORKER_TYPE: gpu
       PARSEC_WORKER_HEALTH_PORT: "8081"
       PARSEC_GPU_PREFETCH_BATCH_SIZE: "20"
