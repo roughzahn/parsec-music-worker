@@ -82,3 +82,85 @@ def test_gpu_audio_download_includes_worker_identity_header(monkeypatch, tmp_pat
 
     assert captured["headers"]["X-Parsec-Worker-Id"] == "gpu-host-1"
     assert destination.read_bytes() == b"abc"
+
+
+def test_audio_download_resumes_after_partial_stream_without_duplicate_bytes(monkeypatch, tmp_path):
+    import requests
+
+    client = GatewayClient("https://gateway", "secret")
+    calls = []
+    closed = []
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        def __init__(self, chunks):
+            self.chunks = chunks
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 1024 * 1024
+            yield from self.chunks
+
+        def close(self):
+            closed.append(True)
+
+    def interrupted_body():
+        yield b"abc"
+        raise requests.exceptions.ChunkedEncodingError("connection closed mid-stream")
+
+    responses = [
+        Response(interrupted_body()),
+        Response([b"def"]),
+    ]
+
+    def post(session, url, **kwargs):
+        calls.append(kwargs["json"].copy())
+        return responses.pop(0)
+
+    monkeypatch.setattr("requests.Session.post", post)
+    monkeypatch.setattr("worker.gateway_client.time.sleep", lambda _: None)
+    destination = tmp_path / "resumed-audio.bin"
+
+    client.download_audio("album/track.flac", 6, str(destination))
+
+    assert destination.read_bytes() == b"abcdef"
+    assert calls == [
+        {"path": "album/track.flac", "start": 0, "length": 6},
+        {"path": "album/track.flac", "start": 3, "length": 3},
+    ]
+    assert len(closed) == 2
+
+
+def test_audio_download_resumes_after_clean_but_short_response(monkeypatch, tmp_path):
+    client = GatewayClient("https://gateway", "secret")
+    calls = []
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        def __init__(self, body):
+            self.body = body
+
+        def iter_content(self, chunk_size):
+            yield self.body
+
+        def close(self):
+            pass
+
+    responses = [Response(b"ab"), Response(b"cdef")]
+
+    def post(session, url, **kwargs):
+        calls.append(kwargs["json"].copy())
+        return responses.pop(0)
+
+    monkeypatch.setattr("requests.Session.post", post)
+    monkeypatch.setattr("worker.gateway_client.time.sleep", lambda _: None)
+    destination = tmp_path / "short-response.bin"
+
+    client.download_audio("track.mp3", 6, str(destination))
+
+    assert destination.read_bytes() == b"abcdef"
+    assert calls[0] == {"path": "track.mp3", "start": 0, "length": 6}
+    assert calls[1] == {"path": "track.mp3", "start": 2, "length": 4}

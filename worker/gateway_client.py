@@ -118,31 +118,75 @@ class GatewayClient:
         headers = {"Accept": "application/octet-stream"}
         if self.worker_id:
             headers["X-Parsec-Worker-Id"] = self.worker_id
+
+        # A READ command is a one-shot stream: replaying it could duplicate bytes
+        # already forwarded by the gateway. Resume with a new, non-overlapping
+        # byte range instead, starting exactly where the local file ends.
+        max_attempts = 4
+        chunk_size = 1024 * 1024
+        received = 0
+        last_error = None
+
         # requests.Session is not guaranteed to be thread-safe. Each parallel
         # download therefore gets its own session with the current worker headers.
         with requests.Session() as download_session:
             download_session.headers.update(dict(self.session.headers))
-            response = download_session.post(
-                self._url("/internal/v1/audio/content"),
-                json={"path": audio_path, "start": 0, "length": expected_size},
-                headers=headers,
-                timeout=(15, max(self.timeout, 180)),
-                stream=True,
-            )
-            try:
-                if response.status_code >= 400:
-                    raise GatewayError(response.status_code,
-                                       f"Audio download failed with HTTP {response.status_code}: {response.text[:500]}")
-                received = 0
-                with open(destination, "wb") as output:
-                    for chunk in response.iter_content(chunk_size=1024 * 1024):
-                        if chunk:
-                            output.write(chunk)
-                            received += len(chunk)
-                if received != expected_size:
-                    raise GatewayError(502, f"Truncated audio download: received {received} of {expected_size} bytes")
-            finally:
-                response.close()
+            with open(destination, "wb") as output:
+                for attempt in range(1, max_attempts + 1):
+                    if received == expected_size:
+                        return
+
+                    requested_start = received
+                    requested_length = expected_size - received
+                    response = None
+                    range_received = 0
+                    try:
+                        response = download_session.post(
+                            self._url("/internal/v1/audio/content"),
+                            json={"path": audio_path, "start": requested_start, "length": requested_length},
+                            headers=headers,
+                            timeout=(15, max(self.timeout, 180)),
+                            stream=True,
+                        )
+                        if response.status_code >= 400:
+                            error = GatewayError(
+                                response.status_code,
+                                f"Audio download failed with HTTP {response.status_code}: {response.text[:500]}",
+                            )
+                            if response.status_code not in (502, 503, 504):
+                                raise error
+                            last_error = error
+                        else:
+                            for chunk in response.iter_content(chunk_size=chunk_size):
+                                if not chunk:
+                                    continue
+                                if len(chunk) > requested_length - range_received:
+                                    raise GatewayError(502, "Audio range response exceeded the requested length")
+                                output.write(chunk)
+                                range_received += len(chunk)
+                                received += len(chunk)
+
+                            if range_received == requested_length:
+                                return
+                            last_error = GatewayError(
+                                502,
+                                f"Truncated audio range at offset {requested_start}: "
+                                f"received {range_received} of {requested_length} bytes",
+                            )
+                    except requests.RequestException as error:
+                        last_error = error
+                    finally:
+                        if response is not None:
+                            response.close()
+
+                    if attempt < max_attempts:
+                        time.sleep(min(0.25 * (2 ** (attempt - 1)), 2.0))
+
+        raise GatewayError(
+            502,
+            f"Audio download could not be completed after {max_attempts} attempts: "
+            f"received {received} of {expected_size} bytes; last error: {last_error}",
+        )
 
     def complete_job(self, worker_id: str, job_id: str, lease_token: str, result: dict):
         worker_path = quote(worker_id, safe="")
