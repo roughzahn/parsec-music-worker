@@ -30,3 +30,5 @@ def test_production_gpu_updater_has_no_external_env_file_dependency():
     assert 'C:/parsec/worker-identity:/identity' in compose
     assert 'C:\\parsec\\worker-identity' in updater
     assert 'gpu-worker-prod.env' not in updater
+    assert 'Programs\\DockerDesktop\\resources\\bin' in updater
+    assert 'AddMinutes(4)' in updater

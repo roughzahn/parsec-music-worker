@@ -9,6 +9,14 @@ $CacheDir = 'C:\parsec\models\huggingface'
 $IdentityDir = 'C:\parsec\worker-identity'
 $Image = 'ghcr.io/roughzahn/parsec-music-worker:stable-gpu'
 
+# Per-user Docker Desktop installations do not always add their CLI directory to PATH.
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    $DockerBin = Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\resources\bin'
+    if (Test-Path -LiteralPath (Join-Path $DockerBin 'docker.exe')) {
+        $env:PATH = "$DockerBin;$env:PATH"
+    }
+}
+
 function Write-Section([string]$Message) {
     Write-Host ''
     Write-Host "=== $Message ===" -ForegroundColor Cyan
@@ -78,17 +86,30 @@ try {
 
     Write-Section 'Check worker health and version'
     $health = $null
-    $healthDeadline = (Get-Date).AddSeconds(45)
+    $healthDeadline = (Get-Date).AddMinutes(4)
+    Write-Host 'Allowing up to 4 minutes for first-time model initialization and worker readiness.'
     # Keep the Python probe on one line so PowerShell passes it to docker as one argument.
     # requests returns the JSON body for both HTTP 200 (ready) and HTTP 503 (still starting/pending).
+    # Keep polling valid DOWN responses while the model loads or the first approval is pending.
     $healthProbe = "import requests; print(requests.get('http://127.0.0.1:8081/health', timeout=3).text)"
 
     while ((Get-Date) -lt $healthDeadline) {
-        $healthOutput = & docker exec $ContainerName python -c $healthProbe 2>$null
-        if ($LASTEXITCODE -eq 0 -and $healthOutput) {
+        try {
+            $healthOutput = & docker exec $ContainerName python -c $healthProbe 2>&1
+            $healthExitCode = $LASTEXITCODE
+        }
+        catch {
+            # During cold startup the health server may not be listening yet.
+            $healthOutput = $null
+            $healthExitCode = 1
+        }
+
+        if ($healthExitCode -eq 0 -and $healthOutput) {
             try {
                 $health = ($healthOutput -join [Environment]::NewLine) | ConvertFrom-Json
-                break
+                if ($health.ready -eq $true) {
+                    break
+                }
             }
             catch {
                 $health = $null
