@@ -12,7 +12,8 @@ from .runner import Worker
 def main():
     logging.basicConfig(level=logging.INFO)
     settings = Settings.from_env()
-    client = GatewayClient(settings.gateway_url, settings.token, settings.request_timeout)
+    client = GatewayClient(settings.gateway_url, settings.token, settings.request_timeout,
+                           identity_path=settings.identity_path)
     engine = ClapEngine(settings.worker_type, settings.model_path, settings.model_id)
     worker = Worker(settings, client, engine)
 

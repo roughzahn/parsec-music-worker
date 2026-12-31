@@ -21,6 +21,7 @@ class Settings:
     inference_batch_size: int = 1
     cooldown_seconds: float = 300.0
     download_concurrency: int = 1
+    identity_path: str = "/identity/worker-ed25519.pem"
 
     @classmethod
     def from_env(cls):
@@ -77,4 +78,5 @@ class Settings:
             inference_batch_size=inference_batch_size,
             cooldown_seconds=max(0.0, float(os.getenv("PARSEC_CPU_COOLDOWN_SECONDS", "300"))) if worker_type == "cpu" else 0.0,
             download_concurrency=download_concurrency,
+            identity_path=os.getenv("PARSEC_WORKER_IDENTITY_PATH", "").strip() or "/identity/worker-ed25519.pem",
         )

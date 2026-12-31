@@ -69,8 +69,9 @@ Additional runtime settings:
 - `PARSEC_WORKER_DOWNLOAD_CONCURRENCY`: maximum simultaneous audio downloads (defaults to the batch size: 10 for CPU, 20 for GPU).
 - `PARSEC_CLAP_MODEL_PATH`: model path inside the container.
 - `PARSEC_CLAP_MODEL_ID`: embedding model identifier.
+- `PARSEC_WORKER_IDENTITY_PATH`: GPU worker Ed25519 private-key file (default `/identity/worker-ed25519.pem`). The parent directory must be backed by persistent host storage.
 
-Every worker instance must have its own `PARSEC_WORKER_ID`. In production, the Gateway deployment passes its `PARSEC_AUDIO_TRANSPORT_TOKEN` to the CPU worker as `PARSEC_WORKER_TOKEN`; no separate worker secret or GitHub Environment is required in this repository. The GPU worker deliberately has no static token and continues to use Gateway pairing and manual approval.
+Every worker instance must have its own `PARSEC_WORKER_ID`. In production, the Gateway deployment passes its `PARSEC_AUDIO_TRANSPORT_TOKEN` to the CPU worker as `PARSEC_WORKER_TOKEN`; no separate worker secret or GitHub Environment is required in this repository. The GPU worker deliberately has no static token. Its first registration requires manual approval; after approval, an Ed25519 device identity is persisted on the Windows host and trusted by the Gateway database. Container restarts and Gateway restarts authenticate automatically without another approval. Removing the worker in Admin revokes that identity and requires fresh approval.
 
 ## Run on Windows
 
@@ -186,11 +187,12 @@ The production GPU worker can be updated independently of the development and E2
 scripts/windows/gpu-worker/
 ```
 
-On the Windows host, check out this repository and double-click `update-gpu-worker.cmd` in that directory. The updater pulls `ghcr.io/roughzahn/parsec-music-worker:stable-gpu` first and only recreates the production container after the pull succeeds. It then reports the container state, worker health, software version and recent logs. It does not publish host ports and does not change the worker's registration or manual approval behavior.
+On the Windows host, check out this repository and double-click `update-gpu-worker.cmd` in that directory. The updater pulls `ghcr.io/roughzahn/parsec-music-worker:stable-gpu` first and only recreates the production container after the pull succeeds. It then reports the container state, worker health, software version and recent logs. It does not publish host ports. The updater preserves the worker's Ed25519 private key in `C:\parsec\worker-identity`, so container recreation does not require another approval.
 
 The non-secret production Gateway URL and worker identity are versioned in the updater's Compose file. No external production `.env` file or static GPU token is required. The persistent data remains on the host:
 
 - `C:\parsec\models\630k-audioset-best.pt` — model checkpoint, mounted read-only.
 - `C:\parsec\models\huggingface` — persistent Hugging Face cache.
+- `C:\parsec\worker-identity` — persistent Ed25519 private key; do not delete or copy it to another machine.
 
 These paths are host data locations, while the updater and Compose file are resolved relative to the checked-out repository. The Windows production updater is separate from `compose.gpu.yaml` (development) and any E2E test configuration. It tracks only the published `stable-gpu` image; it never builds an image from the checked-out source.

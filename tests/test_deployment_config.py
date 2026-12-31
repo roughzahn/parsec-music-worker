@@ -20,10 +20,13 @@ def test_gpu_compose_keeps_pairing_authentication_without_a_static_token():
     assert 'PARSEC_GATEWAY_BASE_URL: https://vmd147195.contaboserver.net' in compose
     assert 'PARSEC_WORKER_ID: gpu-windows-local' in compose
     assert 'PARSEC_WORKER_TOKEN' not in compose
+    assert 'C:/parsec/worker-identity:/identity' in compose
 
 def test_production_gpu_updater_has_no_external_env_file_dependency():
     compose = Path('scripts/windows/gpu-worker/compose.yaml').read_text(encoding='utf-8')
     updater = Path('scripts/windows/gpu-worker/update-gpu-worker.ps1').read_text(encoding='utf-8')
     assert 'env_file:' not in compose
     assert 'PARSEC_WORKER_TOKEN' not in compose
+    assert 'C:/parsec/worker-identity:/identity' in compose
+    assert 'C:\\parsec\\worker-identity' in updater
     assert 'gpu-worker-prod.env' not in updater

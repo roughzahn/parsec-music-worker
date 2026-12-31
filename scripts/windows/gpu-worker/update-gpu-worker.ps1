@@ -6,6 +6,7 @@ $ServiceName = 'parsec-music-worker-gpu'
 $ContainerName = 'parsec-music-worker-gpu'
 $ModelFile = 'C:\parsec\models\630k-audioset-best.pt'
 $CacheDir = 'C:\parsec\models\huggingface'
+$IdentityDir = 'C:\parsec\worker-identity'
 $Image = 'ghcr.io/roughzahn/parsec-music-worker:stable-gpu'
 
 function Write-Section([string]$Message) {
@@ -16,9 +17,10 @@ function Write-Section([string]$Message) {
 try {
     Write-Host 'Parsec GPU Worker - Stable Updater' -ForegroundColor Cyan
     Write-Host "Image: $Image"
-    Write-Host 'Pairing and approval remain manual, as before.'
+    Write-Host 'Previously approved GPU workers authenticate automatically using their persistent device identity.'
+    New-Item -ItemType Directory -Force -Path $IdentityDir | Out-Null
 
-    foreach ($path in @($ComposeFile, $ModelFile, $CacheDir)) {
+    foreach ($path in @($ComposeFile, $ModelFile, $CacheDir, $IdentityDir)) {
         if (-not (Test-Path -LiteralPath $path)) {
             throw "Required path is missing: $path"
         }

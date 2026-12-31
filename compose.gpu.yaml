@@ -17,6 +17,7 @@ services:
       PARSEC_CLAP_MODEL_PATH: /models/630k-audioset-best.pt
     volumes:
       - C:/parsec/models:/models:ro
+      - C:/parsec/worker-identity:/identity
     deploy:
       resources:
         reservations:

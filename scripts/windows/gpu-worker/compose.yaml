@@ -16,6 +16,7 @@ services:
     volumes:
       - C:/parsec/models/630k-audioset-best.pt:/models/630k-audioset-best.pt:ro
       - C:/parsec/models/huggingface:/cache/huggingface
+      - C:/parsec/worker-identity:/identity
     deploy:
       resources:
         reservations:

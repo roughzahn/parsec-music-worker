@@ -1,8 +1,13 @@
+import base64
+import os
 import socket
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 import requests
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 class GatewayError(RuntimeError):
@@ -15,9 +20,12 @@ class GatewayError(RuntimeError):
 class GatewayClient:
     """Pull-based client for the private analysis-worker API."""
 
-    def __init__(self, base_url: str, token: str | None, timeout: float = 60):
+    def __init__(self, base_url: str, token: str | None, timeout: float = 60,
+                 identity_path: str | None = None):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        identity_file = identity_path or os.getenv("PARSEC_WORKER_IDENTITY_PATH") or "/identity/worker-ed25519.pem"
+        self.identity_path = Path(identity_file)
         self.worker_id = None
         self.session = requests.Session()
         self.session.headers.update({
@@ -45,6 +53,40 @@ class GatewayClient:
             return None
         return response.json()
 
+    def _load_or_create_identity(self) -> Ed25519PrivateKey:
+        path = self.identity_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            try:
+                key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+            except (ValueError, TypeError) as exc:
+                raise RuntimeError(f"GPU worker identity file is invalid: {path}") from exc
+            if not isinstance(key, Ed25519PrivateKey):
+                raise RuntimeError(f"GPU worker identity file is not an Ed25519 private key: {path}")
+            return key
+
+        key = Ed25519PrivateKey.generate()
+        private_bytes = key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return self._load_or_create_identity()
+        try:
+            with os.fdopen(descriptor, "wb") as identity_file:
+                identity_file.write(private_bytes)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        return key
+
     def register(self, worker_id: str, worker_type: str, model_id: str, max_concurrent_jobs: int,
                  worker_status: str = "READY", stop_event=None, worker_version: str = "dev"):
         self.worker_id = worker_id
@@ -62,15 +104,48 @@ class GatewayClient:
         return True
 
     def _register_gpu(self, worker_id: str, model_id: str, max_concurrent_jobs: int, stop_event=None, worker_version: str = "dev"):
-        registration = self._json("POST", "/internal/v1/analysis/gpu-pairing/register", json={
+        identity = self._load_or_create_identity()
+        public_key = identity.public_key().public_bytes(
+            encoding=serialization.Encoding.DER,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        registration_payload = {
             "workerId": worker_id,
             "hostname": socket.gethostname(),
             "workerVersion": worker_version,
             "modelId": model_id,
             "capabilities": ["audio-embedding", "clap-embedding-512", "cuda"],
             "maxConcurrentJobs": max_concurrent_jobs,
-        })
+            "publicKey": base64.b64encode(public_key).decode("ascii"),
+        }
+        while stop_event is None or not stop_event.is_set():
+            try:
+                registration = self._json(
+                    "POST", "/internal/v1/analysis/gpu-pairing/register", json=registration_payload)
+                break
+            except GatewayError as exc:
+                if exc.status_code != 409:
+                    raise
+                print("Previous GPU worker session is still expiring; retrying identity registration.", flush=True)
+                if stop_event is not None:
+                    if stop_event.wait(5):
+                        return False
+                else:
+                    time.sleep(5)
+        else:
+            return False
         registration_id = registration["registrationId"]
+
+        if registration.get("status") == "CHALLENGE":
+            message = ("parsec-gpu-worker-v1\n" + worker_id + "\n" + registration_id + "\n"
+                       + registration["challenge"]).encode("utf-8")
+            signature = base64.b64encode(identity.sign(message)).decode("ascii")
+            result = self._json("POST", "/internal/v1/analysis/gpu-pairing/authenticate", json={
+                "challengeId": registration_id,
+                "signature": signature,
+            })
+            return self._establish_gpu_session(worker_id, result)
+
         bootstrap_secret = registration["bootstrapSecret"]
         print(f"GPU worker is awaiting approval in Parsec Admin (registration {registration_id})", flush=True)
         while stop_event is None or not stop_event.is_set():
@@ -79,10 +154,7 @@ class GatewayClient:
                 "bootstrapSecret": bootstrap_secret,
             })
             if result["status"] == "APPROVED":
-                self.session.headers["Authorization"] = f"Bearer {result['sessionToken']}"
-                self.session.headers["X-Parsec-Worker-Id"] = worker_id
-                print("GPU worker pairing approved; temporary session established", flush=True)
-                return True
+                return self._establish_gpu_session(worker_id, result)
             if result["status"] == "REJECTED":
                 raise GatewayError(403, "GPU worker pairing was rejected by an administrator")
             if stop_event is not None:
@@ -90,6 +162,12 @@ class GatewayClient:
             else:
                 time.sleep(5)
         return False
+
+    def _establish_gpu_session(self, worker_id: str, result: dict) -> bool:
+        self.session.headers["Authorization"] = f"Bearer {result['sessionToken']}"
+        self.session.headers["X-Parsec-Worker-Id"] = worker_id
+        print("GPU worker identity accepted; temporary session established", flush=True)
+        return True
 
     def update_worker_status(self, worker_id: str, status: str, *, pause_started_at=None, cooldown_until=None):
         worker_path = quote(worker_id, safe="")

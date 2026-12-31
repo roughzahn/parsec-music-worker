@@ -20,6 +20,12 @@ def test_gpu_settings_default_to_twenty_prefetched_and_single_track_inference(mo
     assert settings.download_concurrency == 20
     assert settings.max_concurrent_jobs == 20
     assert settings.heartbeat_seconds == 10
+    assert settings.identity_path == "/identity/worker-ed25519.pem"
+
+
+def test_gpu_identity_path_can_be_overridden(monkeypatch):
+    monkeypatch.setenv("PARSEC_WORKER_IDENTITY_PATH", "/persistent/worker-key.pem")
+    assert Settings.from_env().identity_path == "/persistent/worker-key.pem"
 
 
 def test_cpu_profile_defaults_to_ten_job_batches_and_five_minute_cooldown(monkeypatch):
