@@ -3,7 +3,7 @@ import pytest
 from worker.config import Settings
 
 
-def test_gpu_settings_default_to_twenty_prefetched_and_single_track_inference(monkeypatch):
+def test_gpu_settings_default_to_twenty_prefetched_and_four_track_inference(monkeypatch):
     monkeypatch.delenv("PARSEC_WORKER_TYPE", raising=False)
     monkeypatch.delenv("PARSEC_WORKER_MAX_CONCURRENT_JOBS", raising=False)
     monkeypatch.delenv("PARSEC_GPU_PREFETCH_BATCH_SIZE", raising=False)
@@ -16,7 +16,7 @@ def test_gpu_settings_default_to_twenty_prefetched_and_single_track_inference(mo
     assert settings.worker_type == "gpu"
     assert settings.token == ""
     assert settings.prefetch_batch_size == 20
-    assert settings.inference_batch_size == 1
+    assert settings.inference_batch_size == 4
     assert settings.download_concurrency == 20
     assert settings.max_concurrent_jobs == 20
     assert settings.heartbeat_seconds == 10
@@ -49,10 +49,10 @@ def test_rejects_gpu_concurrency_not_matching_prefetch(monkeypatch):
         Settings.from_env()
 
 
-def test_gpu_inference_batch_setting_is_ignored_to_keep_processing_sequential(monkeypatch):
+def test_gpu_inference_batch_setting_is_configurable(monkeypatch):
     monkeypatch.setenv("PARSEC_GPU_PREFETCH_BATCH_SIZE", "3")
     monkeypatch.setenv("PARSEC_GPU_INFERENCE_BATCH_SIZE", "4")
-    assert Settings.from_env().inference_batch_size == 1
+    assert Settings.from_env().inference_batch_size == 4
 
 
 def test_cpu_profile_still_requires_static_token(monkeypatch):
@@ -101,4 +101,13 @@ def test_rejects_cpu_capacity_that_differs_from_batch_size(monkeypatch):
     monkeypatch.setenv("PARSEC_CPU_BATCH_SIZE", "10")
     monkeypatch.setenv("PARSEC_WORKER_MAX_CONCURRENT_JOBS", "1")
     with pytest.raises(ValueError, match="equal the CPU batch size"):
+        Settings.from_env()
+
+
+
+@pytest.mark.parametrize("batch_size", ["0", "4"])
+def test_rejects_gpu_inference_batch_outside_prefetch_capacity(monkeypatch, batch_size):
+    monkeypatch.setenv("PARSEC_GPU_PREFETCH_BATCH_SIZE", "3")
+    monkeypatch.setenv("PARSEC_GPU_INFERENCE_BATCH_SIZE", batch_size)
+    with pytest.raises(ValueError, match="PARSEC_GPU_INFERENCE_BATCH_SIZE"):
         Settings.from_env()
