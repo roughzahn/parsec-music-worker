@@ -358,7 +358,7 @@ def test_cpu_worker_processes_a_reserved_batch_with_one_model_load_then_unloads(
         def heartbeat(self, worker_id, job_id, lease_token):
             return {"leaseValid": True}
 
-        def download_audio(self, audio_path, expected_size, destination):
+        def download_audio(self, audio_path, expected_size, destination, last_modified_utc=None, content_hash=None):
             with open(destination, "wb") as target:
                 target.write(AUDIO_BYTES)
 
@@ -520,7 +520,7 @@ def test_cpu_batch_stops_after_inflight_inference_when_gpu_preempts_all_leases()
                 revoked.set()
             return {"leaseValid": False}
 
-        def download_audio(self, audio_path, expected_size, destination):
+        def download_audio(self, audio_path, expected_size, destination, last_modified_utc=None, content_hash=None):
             with open(destination, "wb") as target:
                 target.write(AUDIO_BYTES)
 

@@ -36,7 +36,7 @@ class FakeClient:
         self.claim_calls += 1
         return self.jobs.pop(0) if self.jobs else None
 
-    def download_audio(self, path, expected_size, destination):
+    def download_audio(self, path, expected_size, destination, last_modified_utc=None, content_hash=None):
         with self.download_lock:
             self.active_downloads += 1
             self.max_active_downloads = max(self.max_active_downloads, self.active_downloads)

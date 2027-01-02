@@ -7,7 +7,7 @@ class FakeClient:
     def __init__(self):
         self.completed = []
 
-    def download_audio(self, path, size, destination):
+    def download_audio(self, path, size, destination, last_modified_utc=None, content_hash=None):
         with open(destination, "wb") as audio_file:
             audio_file.write(path.encode())
 

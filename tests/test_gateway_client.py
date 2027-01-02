@@ -193,8 +193,8 @@ def test_audio_download_resumes_after_partial_stream_without_duplicate_bytes(mon
 
     assert destination.read_bytes() == b"abcdef"
     assert calls == [
-        {"path": "album/track.flac", "start": 0, "length": 6},
-        {"path": "album/track.flac", "start": 3, "length": 3},
+        {"path": "album/track.flac", "start": 0, "length": 6, "expectedSize": 6, "lastModifiedUtc": None, "contentHash": None},
+        {"path": "album/track.flac", "start": 3, "length": 3, "expectedSize": 6, "lastModifiedUtc": None, "contentHash": None},
     ]
     assert len(closed) == 2
 
@@ -229,5 +229,5 @@ def test_audio_download_resumes_after_clean_but_short_response(monkeypatch, tmp_
     client.download_audio("track.mp3", 6, str(destination))
 
     assert destination.read_bytes() == b"abcdef"
-    assert calls[0] == {"path": "track.mp3", "start": 0, "length": 6}
-    assert calls[1] == {"path": "track.mp3", "start": 2, "length": 4}
+    assert calls[0] == {"path": "track.mp3", "start": 0, "length": 6, "expectedSize": 6, "lastModifiedUtc": None, "contentHash": None}
+    assert calls[1] == {"path": "track.mp3", "start": 2, "length": 4, "expectedSize": 6, "lastModifiedUtc": None, "contentHash": None}
