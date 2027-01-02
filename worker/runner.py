@@ -361,27 +361,53 @@ class Worker:
                                 outcomes[job_id] = exc
                                 print(f"Audio download failed for job {job_id}: {type(exc).__name__}: {exc}", flush=True)
 
-                # All successful downloads are local before sequential inference begins.
-                for job in jobs:
-                    job_id = str(job["jobId"])
-                    if job_id not in downloaded:
+                # All successful downloads are local before inference. GPU jobs are
+                # submitted to CLAP in real batches so CUDA can process several tracks
+                # in one forward pass; CPU remains deliberately single-track.
+                inference_batch_size = max(
+                    1, int(getattr(self.settings, "inference_batch_size", 1))
+                )
+                eligible_jobs = [
+                    job for job in jobs
+                    if str(job["jobId"]) in downloaded
+                    and not self.stopping.is_set()
+                    and not heartbeats[str(job["jobId"])][1].is_set()
+                ]
+                for batch_start in range(0, len(eligible_jobs), inference_batch_size):
+                    batch_jobs = eligible_jobs[batch_start:batch_start + inference_batch_size]
+                    if self.stopping.is_set():
+                        break
+                    active_jobs = [
+                        job for job in batch_jobs
+                        if not heartbeats[str(job["jobId"])][1].is_set()
+                    ]
+                    if not active_jobs:
                         continue
-                    if self.stopping.is_set() or heartbeats[job_id][1].is_set():
-                        continue
+                    active_ids = [str(job["jobId"]) for job in active_jobs]
+                    audio_paths = [downloaded[job_id] for job_id in active_ids]
                     try:
-                        audio_path = downloaded[job_id]
-                        if hasattr(self.engine, "analyze"):
-                            result = self.engine.analyze(audio_path)
+                        if hasattr(self.engine, "analyze_batch"):
+                            batch_results = self.engine.analyze_batch(audio_paths)
                         else:
-                            batch_results = self.engine.analyze_batch([audio_path])
-                            if len(batch_results) != 1:
-                                raise RuntimeError("CLAP returned an unexpected number of results")
-                            result = batch_results[0]
-                        if isinstance(result, Exception):
-                            raise result
-                        outcomes[job_id] = result
+                            batch_results = [self.engine.analyze(path) for path in audio_paths]
+                        if len(batch_results) != len(active_jobs):
+                            raise RuntimeError(
+                                f"CLAP returned {len(batch_results)} results for "
+                                f"{len(active_jobs)} tracks"
+                            )
+                        for job_id, result in zip(active_ids, batch_results):
+                            outcomes[job_id] = result
+                        print(
+                            f"CLAP inference batch completed: {len(active_jobs)} tracks",
+                            flush=True,
+                        )
                     except Exception as exc:
-                        outcomes[job_id] = exc
+                        for job_id in active_ids:
+                            outcomes[job_id] = exc
+                        print(
+                            f"CLAP inference batch failed ({type(exc).__name__}: {exc})",
+                            flush=True,
+                        )
 
             for job in jobs:
                 job_id = str(job["jobId"])
