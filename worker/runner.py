@@ -194,33 +194,47 @@ class Worker:
         lease_token = str(job["leaseToken"])
         lease_lost = threading.Event()
         heartbeat_stop = threading.Event()
+        job_finalized = threading.Event()
+        request_lock = threading.Lock()
 
         def heartbeat_loop():
             while not heartbeat_stop.wait(self.settings.heartbeat_seconds):
-                try:
-                    response = self.client.heartbeat(self.settings.worker_id, job_id, lease_token)
-                    self._mark_gateway_contact()
-                    if response and response.get("leaseValid") is False:
-                        lease_lost.set()
-                        print(f"Lease lost for job {job_id}", flush=True)
+                with request_lock:
+                    if job_finalized.is_set() or heartbeat_stop.is_set():
                         return
-                except GatewayError as exc:
-                    if exc.status_code in (404, 409, 410):
-                        lease_lost.set()
-                        print(f"Lease expired for job {job_id}", flush=True)
-                        return
-                    if self.settings.worker_type == "gpu" and exc.status_code in (401, 403):
-                        self.stop()
-                        lease_lost.set()
-                        print("GPU worker authorization expired during lease heartbeat.", flush=True)
-                        return
-                    print(f"Heartbeat warning for {job_id}: {exc}", flush=True)
-                except Exception as exc:
-                    print(f"Heartbeat warning for {job_id}: {exc}", flush=True)
+                    try:
+                        response = self.client.heartbeat(self.settings.worker_id, job_id, lease_token)
+                        self._mark_gateway_contact()
+                        if response and response.get("leaseValid") is False:
+                            lease_lost.set()
+                            print(f"Lease lost for job {job_id}", flush=True)
+                            return
+                    except GatewayError as exc:
+                        if exc.status_code in (404, 409, 410):
+                            lease_lost.set()
+                            print(f"Lease expired for job {job_id}", flush=True)
+                            return
+                        if self.settings.worker_type == "gpu" and exc.status_code in (401, 403):
+                            self.stop()
+                            lease_lost.set()
+                            print("GPU worker authorization expired during lease heartbeat.", flush=True)
+                            return
+                        print(f"Heartbeat warning for {job_id}: {exc}", flush=True)
+                    except Exception as exc:
+                        print(f"Heartbeat warning for {job_id}: {exc}", flush=True)
 
         heartbeat = threading.Thread(target=heartbeat_loop, name=f"heartbeat-{job_id}", daemon=True)
         heartbeat.start()
-        return heartbeat_stop, lease_lost, heartbeat
+        return heartbeat_stop, lease_lost, heartbeat, job_finalized, request_lock
+
+    @staticmethod
+    def _stop_job_heartbeat(heartbeat_state):
+        heartbeat_stop, _, heartbeat, job_finalized, request_lock = heartbeat_state
+        with request_lock:
+            job_finalized.set()
+        heartbeat_stop.set()
+        if heartbeat is not threading.current_thread():
+            heartbeat.join(timeout=2)
 
     @staticmethod
     def _audio_metadata(job):
@@ -240,7 +254,7 @@ class Worker:
             heartbeats[job_id] = self._start_job_heartbeat(job)
 
         try:
-            if any(lease_lost.is_set() for _, lease_lost, _ in heartbeats.values()):
+            if any(lease_lost.is_set() for _, lease_lost, _, _, _ in heartbeats.values()):
                 print("CPU batch was preempted before model load; skipping CLAP initialization", flush=True)
             else:
                 print(f"CPU batch reserved: {len(jobs)} jobs; loading CLAP once", flush=True)
@@ -251,19 +265,26 @@ class Worker:
             print(f"CPU batch failed during model initialization: {type(exc).__name__}: {exc}", flush=True)
             for job in jobs:
                 job_id = str(job["jobId"])
-                if heartbeats[job_id][1].is_set() or self.stopping.is_set():
-                    continue
                 try:
-                    self.client.fail_job(
-                        self.settings.worker_id, job_id, str(job["leaseToken"]),
-                        f"{type(exc).__name__}: {exc}", retryable=True,
-                    )
-                except Exception as report_error:
-                    print(f"Could not report batch failure for {job_id}: {report_error}", flush=True)
+                    if heartbeats[job_id][1].is_set() or self.stopping.is_set():
+                        continue
+                    _, _, _, job_finalized, request_lock = heartbeats[job_id]
+                    with request_lock:
+                        if heartbeats[job_id][1].is_set():
+                            continue
+                        try:
+                            self.client.fail_job(
+                                self.settings.worker_id, job_id, str(job["leaseToken"]),
+                                f"{type(exc).__name__}: {exc}", retryable=True,
+                            )
+                            job_finalized.set()
+                        except Exception as report_error:
+                            print(f"Could not report batch failure for {job_id}: {report_error}", flush=True)
+                finally:
+                    self._stop_job_heartbeat(heartbeats[job_id])
         finally:
-            for heartbeat_stop, _, heartbeat in heartbeats.values():
-                heartbeat_stop.set()
-                heartbeat.join(timeout=2)
+            for heartbeat_state in heartbeats.values():
+                self._stop_job_heartbeat(heartbeat_state)
             unload_succeeded = False
             if hasattr(self.engine, "unload"):
                 try:
@@ -279,7 +300,7 @@ class Worker:
 
         if self.stopping.is_set():
             return
-        preempted = any(lease_lost.is_set() for _, lease_lost, _ in heartbeats.values())
+        preempted = any(lease_lost.is_set() for _, lease_lost, _, _, _ in heartbeats.values())
         if preempted:
             try:
                 self._set_worker_status("PAUSED_BY_GPU")
@@ -311,7 +332,6 @@ class Worker:
                 self._mark_gateway_contact()
             print("CPU worker cooldown complete; READY for the next batch", flush=True)
     def _process_batch(self, jobs, heartbeats=None):
-        owns_heartbeats = heartbeats is None
         if heartbeats is None:
             heartbeats = {}
             for job in jobs:
@@ -414,8 +434,10 @@ class Worker:
                 lease_lost = heartbeats[job_id][1]
                 if lease_lost.is_set():
                     print(f"Discarding result for expired lease {job_id}", flush=True)
+                    self._stop_job_heartbeat(heartbeats[job_id])
                     continue
                 if self.stopping.is_set():
+                    self._stop_job_heartbeat(heartbeats[job_id])
                     continue
                 outcome = outcomes.get(job_id, RuntimeError("No analysis result was produced"))
                 lease_token = str(job["leaseToken"])
@@ -424,7 +446,13 @@ class Worker:
                         raise outcome
                     result = dict(outcome)
                     result["audio"] = self._audio_metadata(job)
-                    self.client.complete_job(self.settings.worker_id, job_id, lease_token, result)
+                    _, _, _, job_finalized, request_lock = heartbeats[job_id]
+                    with request_lock:
+                        if lease_lost.is_set():
+                            print(f"Discarding result for expired lease {job_id}", flush=True)
+                            continue
+                        self.client.complete_job(self.settings.worker_id, job_id, lease_token, result)
+                        job_finalized.set()
                     self._mark_gateway_contact()
                     print(
                         f"Completed job {job_id} ({result.get('processingSeconds', 0)}s)",
@@ -438,19 +466,23 @@ class Worker:
                         print("GPU worker authorization expired while processing; stopping for re-approval.", flush=True)
                         self.stop()
                     elif not lease_lost.is_set():
+                        _, _, _, job_finalized, request_lock = heartbeats[job_id]
                         try:
-                            self.client.fail_job(
-                                self.settings.worker_id, job_id, lease_token,
-                                f"{type(exc).__name__}: {exc}", retryable=True,
-                            )
+                            with request_lock:
+                                if not lease_lost.is_set():
+                                    self.client.fail_job(
+                                        self.settings.worker_id, job_id, lease_token,
+                                        f"{type(exc).__name__}: {exc}", retryable=True,
+                                    )
+                                    job_finalized.set()
                         except Exception as report_error:
                             print(f"Could not report job failure {job_id}: {report_error}", flush=True)
                     print(f"Job {job_id} failed: {type(exc).__name__}: {exc}", flush=True)
+                finally:
+                    self._stop_job_heartbeat(heartbeats[job_id])
         finally:
-            if owns_heartbeats:
-                for heartbeat_stop, _, heartbeat in heartbeats.values():
-                    heartbeat_stop.set()
-                    heartbeat.join(timeout=2)
+            for heartbeat_state in heartbeats.values():
+                self._stop_job_heartbeat(heartbeat_state)
 
     def _process(self, job: dict):
         job_id = str(job["jobId"])
@@ -458,7 +490,7 @@ class Worker:
         audio = job["audio"]
         audio_path = str(audio["path"])
         expected_size = int(audio["sizeBytes"])
-        heartbeat_stop, lease_lost, heartbeat = self._start_job_heartbeat(job)
+        heartbeat_stop, lease_lost, heartbeat, job_finalized, request_lock = self._start_job_heartbeat(job)
         print(f"Claimed job {job_id}: {audio_path}", flush=True)
         try:
             with tempfile.TemporaryDirectory(prefix="parsec-job-") as temp_dir:
@@ -469,7 +501,12 @@ class Worker:
                 print(f"Discarding result for expired lease {job_id}", flush=True)
                 return
             result["audio"] = self._audio_metadata(job)
-            self.client.complete_job(self.settings.worker_id, job_id, lease_token, result)
+            with request_lock:
+                if lease_lost.is_set():
+                    print(f"Discarding result for expired lease {job_id}", flush=True)
+                    return
+                self.client.complete_job(self.settings.worker_id, job_id, lease_token, result)
+                job_finalized.set()
             print(f"Completed job {job_id} ({result['processingSeconds']}s)", flush=True)
         except Exception as exc:
             if self.settings.worker_type == "gpu" and isinstance(exc, GatewayError) and exc.status_code in (401, 403):
@@ -477,11 +514,13 @@ class Worker:
                 self.stop()
             if not lease_lost.is_set() and not (self.settings.worker_type == "gpu" and isinstance(exc, GatewayError) and exc.status_code in (401, 403)):
                 try:
-                    self.client.fail_job(self.settings.worker_id, job_id, lease_token,
-                                         f"{type(exc).__name__}: {exc}", retryable=True)
+                    with request_lock:
+                        if not lease_lost.is_set():
+                            self.client.fail_job(self.settings.worker_id, job_id, lease_token,
+                                                 f"{type(exc).__name__}: {exc}", retryable=True)
+                            job_finalized.set()
                 except Exception as report_error:
                     print(f"Could not report job failure {job_id}: {report_error}", flush=True)
             print(f"Job {job_id} failed: {type(exc).__name__}: {exc}", flush=True)
         finally:
-            heartbeat_stop.set()
-            heartbeat.join(timeout=2)
+            self._stop_job_heartbeat((heartbeat_stop, lease_lost, heartbeat, job_finalized, request_lock))

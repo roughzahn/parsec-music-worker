@@ -1,6 +1,7 @@
 import threading
 import time
 
+from worker.gateway_client import GatewayError
 from worker.runner import Worker
 
 
@@ -25,6 +26,7 @@ class FakeClient:
         self.completed = []
         self.failed = []
         self.heartbeats = []
+        self.heartbeats_after_completion = []
         self.fail_download = fail_download
         self.download_lock = threading.Lock()
         self.active_downloads = 0
@@ -52,6 +54,8 @@ class FakeClient:
 
     def heartbeat(self, worker_id, job_id, lease_token):
         self.heartbeats.append(job_id)
+        if any(completed[0] == job_id for completed in self.completed):
+            self.heartbeats_after_completion.append(job_id)
         return {"leaseValid": True}
 
     def complete_job(self, worker_id, job_id, lease_token, result):
@@ -188,3 +192,52 @@ def test_gpu_renews_leases_for_all_prefetched_jobs_while_batch_is_processing():
         thread.join(timeout=3)
     assert not thread.is_alive()
     assert len(client.completed) == 3
+
+
+def test_gpu_stops_each_job_heartbeat_immediately_after_completion():
+    jobs = [make_job(0), make_job(1)]
+    completion_of_second_started = threading.Event()
+    release_second_completion = threading.Event()
+
+    class BlockingCompletionClient(FakeClient):
+        def complete_job(self, worker_id, job_id, lease_token, result):
+            if job_id == "job-1":
+                completion_of_second_started.set()
+                assert release_second_completion.wait(timeout=3)
+            super().complete_job(worker_id, job_id, lease_token, result)
+
+    client = BlockingCompletionClient()
+    worker = make_worker(client, FakeBatchEngine(), prefetch=2, inference_batch=1)
+    worker.settings.heartbeat_seconds = 0.01
+    thread = threading.Thread(target=worker._process_batch, args=(jobs,), daemon=True)
+    thread.start()
+    try:
+        assert completion_of_second_started.wait(timeout=2)
+        assert [item[0] for item in client.completed] == ["job-0"]
+        time.sleep(0.06)
+        assert client.heartbeats_after_completion == []
+    finally:
+        release_second_completion.set()
+        thread.join(timeout=3)
+
+    assert not thread.is_alive()
+    assert [item[0] for item in client.completed] == ["job-0", "job-1"]
+
+
+def test_gpu_still_detects_a_real_lease_expiry_during_processing():
+    class ExpiredLeaseClient(FakeClient):
+        def heartbeat(self, worker_id, job_id, lease_token):
+            raise GatewayError(410, "lease expired")
+
+    client = ExpiredLeaseClient()
+    worker = make_worker(client, FakeBatchEngine())
+    worker.settings.heartbeat_seconds = 0.01
+    heartbeat_state = worker._start_job_heartbeat(make_job(0))
+    _, lease_lost, heartbeat, _, _ = heartbeat_state
+    try:
+        assert lease_lost.wait(timeout=1)
+    finally:
+        worker._stop_job_heartbeat(heartbeat_state)
+
+    assert lease_lost.is_set()
+    assert not heartbeat.is_alive()
