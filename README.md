@@ -34,7 +34,7 @@ The normal CPU work/rest cycle is:
 6. Unload CLAP, publish PAUSED, and wait PARSEC_CPU_COOLDOWN_SECONDS (default 300 seconds).
 7. Publish READY and begin the next cycle.
 
-The worker stays registered and its health endpoint remains UP while CLAP is unloaded and during the intentional cooldown. No host metrics, LOAD_ALLOWED handshake, or resource-dependent pause response is used. The GPU worker follows the same download-first cycle and also processes exactly one track per inference.
+The worker stays registered and its health endpoint remains UP while CLAP is unloaded and during the intentional cooldown. No host metrics, LOAD_ALLOWED handshake, or resource-dependent pause response is used. The GPU worker follows the same download-first cycle, then passes downloaded tracks to CLAP in configurable inference batches (default 4). Each result is still completed or failed independently.
 
 ## Runtime profiles
 
@@ -66,6 +66,7 @@ Additional runtime settings:
 - `PARSEC_WORKER_HEARTBEAT_SECONDS`: lease renewal interval (CPU: 20 seconds; GPU: 10 seconds).
 - `PARSEC_WORKER_MAX_CONCURRENT_JOBS`: advertised Gateway reservation capacity (CPU: same value as batch size (default 10); GPU: same value as prefetch size).
 - `PARSEC_GPU_PREFETCH_BATCH_SIZE`: maximum number of GPU jobs reserved ahead (default 20; range 1–50).
+- `PARSEC_GPU_INFERENCE_BATCH_SIZE`: number of downloaded GPU tracks passed to CLAP in one inference batch (default 4; range 1–GPU prefetch size). CPU inference remains single-track.
 - `PARSEC_WORKER_DOWNLOAD_CONCURRENCY`: maximum simultaneous audio downloads (defaults to the batch size: 10 for CPU, 20 for GPU).
 - `PARSEC_CLAP_MODEL_PATH`: model path inside the container.
 - `PARSEC_CLAP_MODEL_ID`: embedding model identifier.
@@ -135,7 +136,7 @@ The Gateway reserves the job atomically before returning it. The worker renews i
 
 The worker fetches exactly `sizeBytes` from the existing `POST /internal/v1/audio/content` endpoint. The Gateway uses the reverse Audio Node connection to retrieve bytes from the NAS, so a NAS behind NAT never needs an inbound port.
 
-CPU workers process one track at a time. GPU workers reserve up to 20 jobs by default, keep each lease alive independently, and download the reserved files concurrently, then process them strictly one track at a time. Each job is still completed or failed independently. Running multiple containers or hosts concurrently is supported by unique worker IDs and Gateway-side atomic reservations.
+CPU workers process one track at a time. GPU workers reserve up to 20 jobs by default, keep each lease alive independently, download the reserved files concurrently, then process them in configurable CLAP inference batches (default 4). Each job is still completed or failed independently. Running multiple containers or hosts concurrently is supported by unique worker IDs and Gateway-side atomic reservations.
 
 ## Result contract
 
