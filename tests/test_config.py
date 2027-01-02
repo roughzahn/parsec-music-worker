@@ -51,8 +51,8 @@ def test_rejects_gpu_concurrency_not_matching_prefetch(monkeypatch):
 
 def test_gpu_inference_batch_setting_is_configurable(monkeypatch):
     monkeypatch.setenv("PARSEC_GPU_PREFETCH_BATCH_SIZE", "3")
-    monkeypatch.setenv("PARSEC_GPU_INFERENCE_BATCH_SIZE", "4")
-    assert Settings.from_env().inference_batch_size == 4
+    monkeypatch.setenv("PARSEC_GPU_INFERENCE_BATCH_SIZE", "2")
+    assert Settings.from_env().inference_batch_size == 2
 
 
 def test_cpu_profile_still_requires_static_token(monkeypatch):
