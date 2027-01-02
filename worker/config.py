@@ -41,7 +41,11 @@ class Settings:
             prefetch_batch_size = int(os.getenv("PARSEC_GPU_PREFETCH_BATCH_SIZE", "20"))
             if not 1 <= prefetch_batch_size <= 50:
                 raise ValueError("PARSEC_GPU_PREFETCH_BATCH_SIZE must be between 1 and 50")
-            inference_batch_size = 1
+            inference_batch_size = int(os.getenv("PARSEC_GPU_INFERENCE_BATCH_SIZE", "4"))
+            if not 1 <= inference_batch_size <= prefetch_batch_size:
+                raise ValueError(
+                    "PARSEC_GPU_INFERENCE_BATCH_SIZE must be between 1 and the GPU prefetch batch size"
+                )
             concurrency_default = prefetch_batch_size
         else:
             prefetch_batch_size = int(os.getenv("PARSEC_CPU_BATCH_SIZE", "10"))
