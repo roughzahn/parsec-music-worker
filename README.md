@@ -8,7 +8,7 @@ The worker is intentionally a pull-only execution agent:
 
 - Registers its identity, runtime type and capabilities with the Gateway.
 - CPU reserves up to 10 jobs per work cycle; GPU prefetches a configurable queue of jobs from the Gateway.
-- Renews every reserved job lease while the batch downloads and tracks are processed sequentially.
+- Renews every reserved job lease while the batch downloads and tracks are processed.
 - Downloads the requested audio through the Gateway's existing private reverse-audio endpoint.
 - Generates a 512-dimensional LAION-CLAP embedding.
 - Submits the result or reports a failure.
