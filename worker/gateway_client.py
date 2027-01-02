@@ -192,7 +192,8 @@ class GatewayClient:
         return self._json("POST", f"/internal/v1/analysis/workers/{worker_path}/jobs/{job_id}/heartbeat",
                           json={"leaseToken": lease_token})
 
-    def download_audio(self, audio_path: str, expected_size: int, destination: str):
+    def download_audio(self, audio_path: str, expected_size: int, destination: str,
+                       last_modified_utc: str | None = None, content_hash: str | None = None):
         headers = {"Accept": "application/octet-stream"}
         if self.worker_id:
             headers["X-Parsec-Worker-Id"] = self.worker_id
@@ -221,7 +222,9 @@ class GatewayClient:
                     try:
                         response = download_session.post(
                             self._url("/internal/v1/audio/content"),
-                            json={"path": audio_path, "start": requested_start, "length": requested_length},
+                            json={"path": audio_path, "start": requested_start, "length": requested_length,
+                                  "expectedSize": expected_size, "lastModifiedUtc": last_modified_utc,
+                                  "contentHash": content_hash},
                             headers=headers,
                             timeout=(15, max(self.timeout, 180)),
                             stream=True,

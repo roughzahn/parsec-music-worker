@@ -368,6 +368,7 @@ class Worker:
                                 str(audio["path"]),
                                 int(audio["sizeBytes"]),
                                 destination,
+                                audio.get("lastModifiedUtc"), audio.get("contentHash"),
                             )
                             futures[future] = (job_id, destination)
 
@@ -495,7 +496,8 @@ class Worker:
         try:
             with tempfile.TemporaryDirectory(prefix="parsec-job-") as temp_dir:
                 source = os.path.join(temp_dir, "source-audio")
-                self.client.download_audio(audio_path, expected_size, source)
+                self.client.download_audio(audio_path, expected_size, source,
+                                           audio.get("lastModifiedUtc"), audio.get("contentHash"))
                 result = self.engine.analyze(source)
             if lease_lost.is_set():
                 print(f"Discarding result for expired lease {job_id}", flush=True)
